@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/providers.dart';
 import '../../domain/models.dart';
 import '../../l10n/app_localizations.dart';
+import '../common/artwork_viewer.dart';
 import '../common/common_widgets.dart';
 
 class PidPage extends ConsumerStatefulWidget {
@@ -19,43 +20,62 @@ class _PidPageState extends ConsumerState<PidPage> {
   bool _busy = false;
   String? _error;
 
-  bool get _valid => RegExp(r'^\d+$').hasMatch(_controller.text.trim());
+  late final ValueNotifier<AccountSession?> _account;
 
-  Future<void> _loadPreview() async {
-    if (!_valid) {
+  @override
+  void initState() {
+    super.initState();
+    _account = ref.read(appServicesProvider).accountState;
+    _account.addListener(_reset);
+  }
+
+  void _reset() {
+    setState(() {
+      _preview = null;
+      _busy = false;
+      _error = null;
+      _controller.clear();
+    });
+  }
+
+  @override
+  void dispose() {
+    _account.removeListener(_reset);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadPreview() => _resolve(download: false);
+  Future<void> _download() => _resolve(download: true);
+
+  Future<void> _resolve({required bool download}) async {
+    final account = _account.value;
+    if (_busy || account == null) return;
+    final pid = _controller.text.trim();
+    if (!RegExp(r'^\d+$').hasMatch(pid)) {
       setState(() => _error = AppLocalizations.of(context).invalidPid);
       return;
     }
+    final services = ref.read(appServicesProvider);
+    bool current() => mounted && _account.value == account;
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      final detail = await ref
-          .read(appServicesProvider)
-          .api
-          .getIllust(_controller.text.trim());
-      if (mounted) setState(() => _preview = detail);
-    } on Object catch (error) {
-      if (mounted) setState(() => _error = error.toString());
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _download() async {
-    if (!_valid) return _loadPreview();
-    final services = ref.read(appServicesProvider);
-    try {
-      final detail = _preview?.pid == _controller.text.trim()
+      final detail = download && _preview?.pid == pid
           ? _preview!
-          : await services.api.getIllust(_controller.text.trim());
-      final preferences = services.preferenceState.value!;
+          : await services.api.getIllust(pid);
+      if (!current()) return;
+      if (!download) {
+        setState(() => _preview = detail);
+        return;
+      }
       await services.downloads.enqueue(
         DownloadRequest(
           source: DownloadSource.pid,
-          rootPath: preferences.pidRoot,
-          accountId: services.accountState.value?.profile.id,
+          rootPath: services.preferenceState.value!.pidRoot,
+          accountId: account.profile.id,
           candidates: [
             DownloadCandidate(
               pid: detail.pid,
@@ -67,12 +87,15 @@ class _PidPageState extends ConsumerState<PidPage> {
           ],
         ),
       );
-      if (mounted)
+      if (mounted && current()) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(AppLocalizations.of(context).addedToQueue)),
         );
+      }
     } on Object catch (error) {
-      if (mounted) setState(() => _error = error.toString());
+      if (current()) setState(() => _error = error.toString());
+    } finally {
+      if (current()) setState(() => _busy = false);
     }
   }
 
@@ -93,6 +116,15 @@ class _PidPageState extends ConsumerState<PidPage> {
               children: [
                 TextField(
                   controller: _controller,
+                  readOnly: _busy,
+                  onChanged: (_) {
+                    if (_preview != null || _error != null) {
+                      setState(() {
+                        _preview = null;
+                        _error = null;
+                      });
+                    }
+                  },
                   autofocus: true,
                   keyboardType: TextInputType.number,
                   decoration: InputDecoration(
@@ -133,10 +165,12 @@ class _PidPageState extends ConsumerState<PidPage> {
                         SizedBox(
                           width: 260,
                           height: 260,
-                          child: PixivImage(
+                          child: ArtworkThumbnail(
+                            services: services,
+                            pid: detail.pid,
+                            title: detail.title,
+                            authorName: detail.authorName,
                             url: detail.thumbnailUrl,
-                            client: services.http,
-                            fit: BoxFit.cover,
                             errorIconSize: 64,
                           ),
                         ),

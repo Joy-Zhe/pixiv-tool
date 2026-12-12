@@ -1,4 +1,3 @@
-import 'dart:collection';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -16,22 +15,7 @@ Future<Uint8List> loadPixivImageBytes(
 ) async {
   if (url.isEmpty) throw StateError('Thumbnail URL is empty');
   final normalized = url.startsWith('//') ? 'https:$url' : url;
-  final response = await client.open(
-    'GET',
-    Uri.parse(normalized),
-    requireAuth: false,
-    retry: true,
-    headers: const {
-      HttpHeaders.acceptHeader: 'image/avif,image/webp,image/*,*/*;q=0.8',
-    },
-  );
-  final builder = BytesBuilder(copy: false);
-  await for (final chunk in response) {
-    builder.add(chunk);
-  }
-  final result = builder.takeBytes();
-  if (result.isEmpty) throw StateError('Thumbnail response is empty');
-  return result;
+  return client.getThumbnail(Uri.parse(normalized));
 }
 
 class PixivImage extends StatefulWidget {
@@ -53,59 +37,52 @@ class PixivImage extends StatefulWidget {
 }
 
 class _PixivImageState extends State<PixivImage> {
-  static const _maximumEntries = 128;
-  static final LinkedHashMap<String, Future<Uint8List>> _cache =
-      LinkedHashMap();
-
   late Future<Uint8List> _bytes;
+  late int _session;
 
   @override
   void initState() {
     super.initState();
-    _bytes = _obtain();
+    _obtain();
   }
 
   @override
   void didUpdateWidget(covariant PixivImage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.url != widget.url || oldWidget.client != widget.client) {
-      _bytes = _obtain();
+    if (oldWidget.url != widget.url ||
+        oldWidget.client != widget.client ||
+        _session != widget.client.sessionGeneration) {
+      _obtain();
     }
   }
 
-  Future<Uint8List> _obtain() {
-    final key = '${identityHashCode(widget.client)}:${widget.url}';
-    final existing = _cache.remove(key);
-    if (existing != null) {
-      _cache[key] = existing;
-      return existing;
-    }
-    final future = _download(key);
-    _cache[key] = future;
-    while (_cache.length > _maximumEntries) {
-      _cache.remove(_cache.keys.first);
-    }
-    return future;
-  }
-
-  Future<Uint8List> _download(String cacheKey) async {
-    try {
-      return await loadPixivImageBytes(widget.client, widget.url);
-    } on Object {
-      _cache.remove(cacheKey);
-      rethrow;
-    }
+  void _obtain() {
+    _session = widget.client.sessionGeneration;
+    _bytes = loadPixivImageBytes(widget.client, widget.url);
   }
 
   @override
   Widget build(BuildContext context) => FutureBuilder<Uint8List>(
+    key: ObjectKey(_bytes),
     future: _bytes,
     builder: (context, snapshot) {
       if (snapshot.hasData) {
-        return Image.memory(
-          snapshot.data!,
-          fit: widget.fit,
-          gaplessPlayback: true,
+        return LayoutBuilder(
+          builder: (context, bounds) {
+            final scale = MediaQuery.devicePixelRatioOf(context);
+            // Decode to physical width, preserving the source aspect ratio.
+            final width = bounds.hasBoundedWidth && bounds.maxWidth > 0
+                ? (bounds.maxWidth * scale).ceil()
+                : null;
+            return Image.memory(
+              snapshot.data!,
+              fit: widget.fit,
+              cacheWidth: width,
+              errorBuilder: (_, _, _) => Center(
+                child: Icon(Icons.broken_image, size: widget.errorIconSize),
+              ),
+            );
+          },
         );
       }
       if (snapshot.hasError) {
@@ -205,7 +182,6 @@ Future<void> signInWithWebView(
   if (cookie == null || !context.mounted) return;
   try {
     await services.loginWithCookie(cookie);
-    await services.downloads.resumeAll();
   } on Object catch (error) {
     if (!context.mounted) return;
     final l10n = AppLocalizations.of(context);

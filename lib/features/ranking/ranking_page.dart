@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/providers.dart';
 import '../../domain/models.dart';
 import '../../l10n/app_localizations.dart';
+import '../common/artwork_viewer.dart';
 import '../common/common_widgets.dart';
 
 class RankingPage extends ConsumerStatefulWidget {
@@ -21,13 +22,23 @@ class _RankingPageState extends ConsumerState<RankingPage> {
   final _start = TextEditingController(text: '1');
   final _end = TextEditingController(text: '1');
   final _selected = <String, RankingItem>{};
+  late final ValueNotifier<AccountSession?> _accountState;
   List<RankingItem> _items = const [];
+  int _generation = 0;
   int _loadedPage = 1;
   bool _busy = false;
   String? _error;
 
   @override
+  void initState() {
+    super.initState();
+    _accountState = ref.read(appServicesProvider).accountState;
+    _accountState.addListener(_resetResults);
+  }
+
+  @override
   void dispose() {
+    _accountState.removeListener(_resetResults);
     _previewPage.dispose();
     _start.dispose();
     _end.dispose();
@@ -42,15 +53,28 @@ class _RankingPageState extends ConsumerState<RankingPage> {
     endPage: end,
   );
 
-  void _filterChanged(VoidCallback update) {
+  void _resetResults() {
     setState(() {
-      update();
+      _generation++;
+      _busy = false;
+      _selected.clear();
       _items = const [];
+      _loadedPage = 1;
+      _previewPage.text = '1';
       _error = null;
     });
   }
 
+  void _filterChanged(VoidCallback update) {
+    update();
+    _resetResults();
+  }
+
+  bool _isCurrent(int generation) => mounted && generation == _generation;
+
   Future<void> _loadPreview([int? requestedPage]) async {
+    if (_busy) return;
+    final generation = _generation;
     final page = requestedPage ?? int.tryParse(_previewPage.text);
     if (page == null || page < 1) {
       setState(() => _error = AppLocalizations.of(context).invalidPageRange);
@@ -65,7 +89,7 @@ class _RankingPageState extends ConsumerState<RankingPage> {
           .read(appServicesProvider)
           .api
           .getRanking(_query(page, page));
-      if (mounted) {
+      if (_isCurrent(generation)) {
         setState(() {
           _items = result.items;
           _loadedPage = page;
@@ -73,13 +97,14 @@ class _RankingPageState extends ConsumerState<RankingPage> {
         });
       }
     } on Object catch (error) {
-      if (mounted) setState(() => _error = error.toString());
+      if (_isCurrent(generation)) setState(() => _error = error.toString());
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (_isCurrent(generation)) setState(() => _busy = false);
     }
   }
 
   Future<void> _enqueueItems(List<RankingItem> items) async {
+    final generation = _generation;
     final services = ref.read(appServicesProvider);
     final prefix = '${_mode.name}${_r18 ? '_r18' : ''}/${_content.name}';
     await services.downloads.enqueue(
@@ -101,7 +126,7 @@ class _RankingPageState extends ConsumerState<RankingPage> {
             .toList(growable: false),
       ),
     );
-    if (mounted) {
+    if (mounted && generation == _generation) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(AppLocalizations.of(context).queuedWorks(items.length)),
@@ -112,17 +137,20 @@ class _RankingPageState extends ConsumerState<RankingPage> {
 
   Future<void> _downloadSelected() async {
     if (_selected.isEmpty || _busy) return;
+    final generation = _generation;
     setState(() => _busy = true);
     try {
       await _enqueueItems(_selected.values.toList(growable: false));
     } on Object catch (error) {
-      if (mounted) setState(() => _error = error.toString());
+      if (_isCurrent(generation)) setState(() => _error = error.toString());
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (_isCurrent(generation)) setState(() => _busy = false);
     }
   }
 
   Future<void> _downloadRange() async {
+    if (_busy) return;
+    final generation = _generation;
     final start = int.tryParse(_start.text);
     final end = int.tryParse(_end.text);
     if (start == null || end == null || start < 1 || end < start) {
@@ -138,11 +166,12 @@ class _RankingPageState extends ConsumerState<RankingPage> {
           .read(appServicesProvider)
           .api
           .getRanking(_query(start, end));
+      if (!_isCurrent(generation)) return;
       await _enqueueItems(result.items);
     } on Object catch (error) {
-      if (mounted) setState(() => _error = error.toString());
+      if (_isCurrent(generation)) setState(() => _error = error.toString());
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (_isCurrent(generation)) setState(() => _busy = false);
     }
   }
 
@@ -195,6 +224,7 @@ class _RankingPageState extends ConsumerState<RankingPage> {
                 SizedBox(
                   width: 180,
                   child: DropdownButtonFormField<RankingContent>(
+                    isExpanded: true,
                     initialValue: _content,
                     decoration: InputDecoration(labelText: l10n.content),
                     items: [
@@ -204,7 +234,10 @@ class _RankingPageState extends ConsumerState<RankingPage> {
                       ),
                       DropdownMenuItem(
                         value: RankingContent.illust,
-                        child: Text(l10n.illust),
+                        child: Text(
+                          l10n.illust,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
                       DropdownMenuItem(
                         value: RankingContent.manga,
@@ -352,16 +385,21 @@ class _RankingPageState extends ConsumerState<RankingPage> {
                                   child: Stack(
                                     fit: StackFit.expand,
                                     children: [
-                                      PixivImage(
+                                      ArtworkThumbnail(
+                                        services: services,
+                                        pid: item.pid,
+                                        title: item.title,
+                                        authorName: item.authorName,
                                         url: item.thumbnailUrl,
-                                        client: services.http,
                                       ),
                                       Positioned(
                                         top: 6,
                                         left: 6,
-                                        child: Chip(
-                                          label: Text(
-                                            l10n.rankNumber(item.rank),
+                                        child: IgnorePointer(
+                                          child: Chip(
+                                            label: Text(
+                                              l10n.rankNumber(item.rank),
+                                            ),
                                           ),
                                         ),
                                       ),

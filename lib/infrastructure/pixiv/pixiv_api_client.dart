@@ -1,13 +1,21 @@
 import '../../domain/contracts.dart';
 import '../../domain/models.dart';
 import '../network/pixiv_http_client.dart';
+import '../network/request_cancellation.dart';
 
 class PixivApiClient implements PixivApi {
-  PixivApiClient(this._http, {String baseUrl = 'https://www.pixiv.net'})
-    : _base = baseUrl.replaceFirst(RegExp(r'/$'), '');
+  PixivApiClient(
+    this._http, {
+    String baseUrl = 'https://www.pixiv.net',
+    this.detailCacheTtl = const Duration(minutes: 2),
+  }) : _base = baseUrl.replaceFirst(RegExp(r'/$'), '');
 
   final PixivHttpClient _http;
   final String _base;
+  final Duration detailCacheTtl;
+  final _details = <String, (DateTime, IllustDetail)>{};
+  final _inFlight = <String, _PendingDetail>{};
+  int? _detailSession;
 
   @override
   Future<AccountProfile> getCurrentAccount() async {
@@ -22,8 +30,7 @@ class PixivApiClient implements PixivApi {
       body['userId'] ?? body['id'] ?? json['userId'] ?? cookieId,
     );
     if (id.isEmpty) {
-      throw const PixivHttpException(
-        401,
+      throw const FormatException(
         'Unable to identify the current Pixiv account',
       );
     }
@@ -51,11 +58,65 @@ class PixivApiClient implements PixivApi {
   }
 
   @override
-  Future<IllustDetail> getIllust(String pid) async {
+  Future<IllustDetail> getIllust(
+    String pid, {
+    RequestCancellation? cancellation,
+  }) async {
+    cancellation?.throwIfCancelled();
     if (!RegExp(r'^\d+$').hasMatch(pid)) {
       throw const FormatException('PID must contain digits only');
     }
-    final json = await _http.getJson(Uri.parse('$_base/ajax/illust/$pid'));
+    final generation = _http.sessionGeneration;
+    if (_detailSession != generation) {
+      _detailSession = generation;
+      _details.clear();
+      _inFlight.clear();
+    }
+    final cached = _details.remove(pid);
+    if (cached != null && DateTime.now().isBefore(cached.$1)) {
+      _details[pid] = cached;
+      return cached.$2;
+    }
+
+    final pending = _inFlight.putIfAbsent(pid, () {
+      final entry = _PendingDetail();
+      entry.future = _fetchDetail(pid, entry.token)
+          .then((detail) {
+            // A missing count should still be retried on the next lookup.
+            if (generation == _http.sessionGeneration &&
+                !entry.token.isCancelled &&
+                detail.likeCount != null &&
+                detail.bookmarkCount != null) {
+              _details[pid] = (DateTime.now().add(detailCacheTtl), detail);
+              if (_details.length > 500) _details.remove(_details.keys.first);
+            }
+            return detail;
+          })
+          .whenComplete(() {
+            if (_inFlight[pid] == entry) _inFlight.remove(pid);
+          });
+      return entry;
+    });
+    pending.readers++;
+    try {
+      return await (cancellation?.bind(pending.future) ?? pending.future);
+    } finally {
+      // A search and a download can share the same HTTP request.
+      if (--pending.readers == 0 && _inFlight[pid] == pending) {
+        _inFlight.remove(pid);
+        pending.token.cancel();
+      }
+    }
+  }
+
+  Future<IllustDetail> _fetchDetail(
+    String pid,
+    RequestCancellation token,
+  ) async {
+    final json = await _http.getJson(
+      Uri.parse('$_base/ajax/illust/$pid'),
+      cancellation: token,
+    );
     final body = _map(json['body']);
     final urls = _map(body['urls']);
     return IllustDetail(
@@ -74,9 +135,13 @@ class PixivApiClient implements PixivApi {
   }
 
   @override
-  Future<List<IllustPage>> getIllustPages(String pid) async {
+  Future<List<IllustPage>> getIllustPages(
+    String pid, {
+    RequestCancellation? cancellation,
+  }) async {
     final json = await _http.getJson(
       Uri.parse('$_base/ajax/illust/$pid/pages'),
+      cancellation: cancellation,
     );
     final body = json['body'];
     if (body is! List)
@@ -88,7 +153,11 @@ class PixivApiClient implements PixivApi {
           final original = _text(urls['original']);
           if (original.isEmpty)
             throw const FormatException('Original image URL is missing');
-          return IllustPage(index: entry.$1, originalUrl: original);
+          return IllustPage(
+            index: entry.$1,
+            originalUrl: original,
+            regularUrl: _text(urls['regular']).trim(),
+          );
         })
         .toList(growable: false);
   }
@@ -150,39 +219,49 @@ class PixivApiClient implements PixivApi {
     final json = await _http.getJson(uri);
     final body = _map(json['body']);
     final works = body['works'];
-    final total = _integer(body['total']);
-    final items = <BookmarkItem>[];
-    if (works is List) {
-      for (final raw in works) {
-        final item = _map(raw);
-        final pid = _text(item['id'] ?? item['illustId']);
-        if (pid.isEmpty) continue;
-        items.add(
-          BookmarkItem(
-            accountId: query.accountId,
-            pid: pid,
-            visibility: query.visibility,
-            title: _text(item['title']),
-            authorId: _text(item['userId']),
-            authorName: _text(item['userName']),
-            pageCount: _integer(item['pageCount'], fallback: 1),
-            type: _type(item['illustType']),
-            thumbnailUrl: _text(item['url'] ?? item['profileImageUrl']),
-            tags: _tags(item['tags']),
-          ),
-        );
-      }
+    final total = int.tryParse(_text(body['total']));
+    // A missing or truncated page must never be treated as an empty library.
+    if (works is! List ||
+        total == null ||
+        total < 0 ||
+        query.offset + works.length > total ||
+        (works.isEmpty && query.offset < total)) {
+      throw const FormatException('Pixiv bookmarks response is incomplete');
     }
-    final effectiveTotal = total == 0 ? items.length : total;
+    final items = <BookmarkItem>[];
+    for (final raw in works) {
+      final item = _map(raw);
+      final pid = _text(item['id'] ?? item['illustId']);
+      if (int.tryParse(pid) == null) {
+        throw const FormatException('Invalid bookmark PID');
+      }
+      items.add(
+        BookmarkItem(
+          accountId: query.accountId,
+          pid: pid,
+          visibility: query.visibility,
+          title: _text(item['title']),
+          authorId: _text(item['userId']),
+          authorName: _text(item['userName']),
+          pageCount: _integer(item['pageCount'], fallback: 1),
+          type: _type(item['illustType']),
+          thumbnailUrl: _text(item['url'] ?? item['profileImageUrl']),
+          tags: _tags(item['tags']),
+        ),
+      );
+    }
     return PageResult(
       items: items,
-      total: effectiveTotal,
-      hasMore: query.offset + items.length < effectiveTotal && items.isNotEmpty,
+      total: total,
+      hasMore: query.offset + items.length < total,
     );
   }
 
   @override
-  Future<PageResult<SearchItem>> search(SearchQuery query) async {
+  Future<PageResult<SearchItem>> search(
+    SearchQuery query, {
+    RequestCancellation? cancellation,
+  }) async {
     if (query.keyword.trim().isEmpty) {
       throw const FormatException('Search keyword cannot be empty');
     }
@@ -208,7 +287,7 @@ class PixivApiClient implements PixivApi {
             'lang': 'en',
           },
         );
-    final json = await _http.getJson(uri);
+    final json = await _http.getJson(uri, cancellation: cancellation);
     final body = _map(json['body']);
     final section = _map(
       body['illustManga'] ?? body['illusts'] ?? body['works'],
@@ -299,4 +378,43 @@ class PixivApiClient implements PixivApi {
 
   static bool _isFalse(Object? value) =>
       value == null || value == false || value == 'false';
+}
+
+class _PendingDetail {
+  final token = RequestCancellation();
+  late final Future<IllustDetail> future;
+  int readers = 0;
+}
+
+/// Non-HTTP implementations can still use the original PixivApi contract.
+extension CancellablePixivApi on PixivApi {
+  Future<IllustDetail> fetchIllust(
+    String pid,
+    RequestCancellation cancellation,
+  ) {
+    final api = this;
+    return api is PixivApiClient
+        ? api.getIllust(pid, cancellation: cancellation)
+        : api.getIllust(pid);
+  }
+
+  Future<List<IllustPage>> fetchIllustPages(
+    String pid,
+    RequestCancellation cancellation,
+  ) {
+    final api = this;
+    return api is PixivApiClient
+        ? api.getIllustPages(pid, cancellation: cancellation)
+        : api.getIllustPages(pid);
+  }
+
+  Future<PageResult<SearchItem>> fetchSearch(
+    SearchQuery query,
+    RequestCancellation cancellation,
+  ) {
+    final api = this;
+    return api is PixivApiClient
+        ? api.search(query, cancellation: cancellation)
+        : api.search(query);
+  }
 }

@@ -22,7 +22,7 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
-      - run: dart run build_runner build --delete-conflicting-outputs
+      - run: dart run build_runner build
       - run: flutter test --no-pub
       - run: flutter build windows --release --no-pub
       - name: Package portable ZIP
@@ -70,7 +70,7 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
-      - run: dart run build_runner build --delete-conflicting-outputs
+      - run: dart run build_runner build
       - run: flutter test --no-pub
       - run: flutter build macos --release --no-pub
       - name: Verify arm64 application

@@ -25,6 +25,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   final _proxyUser = TextEditingController();
   final _proxyPassword = TextEditingController();
   int _concurrency = 4;
+  bool _cacheThumbnailsOnDisk = false;
   String _locale = '';
   String _theme = 'system';
   ProxyMode _proxyMode = ProxyMode.system;
@@ -41,6 +42,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     _proxyPort.text = prefs.proxy.port == 0 ? '' : '${prefs.proxy.port}';
     _proxyUser.text = prefs.proxy.username;
     _concurrency = prefs.concurrentDownloads;
+    _cacheThumbnailsOnDisk = prefs.cacheThumbnailsOnDisk;
     _locale = prefs.localeCode;
     _theme = prefs.themeMode;
     _proxyMode = prefs.proxy.mode;
@@ -95,6 +97,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           rankingRoot: _rankingRoot.text.trim(),
           bookmarkRoot: _bookmarkRoot.text.trim(),
           concurrentDownloads: _concurrency,
+          cacheThumbnailsOnDisk: _cacheThumbnailsOnDisk,
           localeCode: _locale,
           themeMode: _theme,
           proxy: ProxyConfig(
@@ -121,13 +124,40 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
 
   Future<void> _manualLogin() async {
     if (_cookie.text.trim().isEmpty) return;
+    await ref.read(appServicesProvider).loginWithCookie(_cookie.text);
+    if (mounted) _cookie.clear();
+  }
+
+  Future<void> _runAccountAction(Future<void> Function() action) async {
+    if (_saving) return;
+    setState(() => _saving = true);
     try {
-      await ref.read(appServicesProvider).loginWithCookie(_cookie.text);
-      _cookie.clear();
+      await action();
     } on Object catch (error) {
-      if (mounted)
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              AppLocalizations.of(context).operationFailed(error.toString()),
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _retrySession() async {
+    final session = await ref.read(appServicesProvider).restoreSession();
+    if (mounted && session == null) {
+      final l10n = AppLocalizations.of(context);
+      final retry = ref.read(appServicesProvider).session.canRetryRestore;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(retry ? l10n.restoreUnavailable : l10n.sessionExpired),
+        ),
+      );
     }
   }
 
@@ -157,9 +187,20 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         spacing: 12,
                         runSpacing: 12,
                         children: [
+                          if (services.session.canRetryRestore)
+                            OutlinedButton.icon(
+                              onPressed: _saving
+                                  ? null
+                                  : () => _runAccountAction(_retrySession),
+                              icon: const Icon(Icons.refresh),
+                              label: Text(l10n.retrySession),
+                            ),
                           FilledButton.icon(
-                            onPressed: () =>
-                                signInWithWebView(context, services),
+                            onPressed: _saving
+                                ? null
+                                : () => _runAccountAction(
+                                    () => signInWithWebView(context, services),
+                                  ),
                             icon: const Icon(Icons.login),
                             label: Text(l10n.signIn),
                           ),
@@ -175,7 +216,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                             ),
                           ),
                           OutlinedButton(
-                            onPressed: _manualLogin,
+                            onPressed: _saving
+                                ? null
+                                : () => _runAccountAction(_manualLogin),
                             child: Text(l10n.save),
                           ),
                         ],
@@ -196,7 +239,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                             ),
                           ),
                           OutlinedButton.icon(
-                            onPressed: _logout,
+                            onPressed: _saving
+                                ? null
+                                : () => _runAccountAction(_logout),
                             icon: const Icon(Icons.logout),
                             label: Text(l10n.logout),
                           ),
@@ -249,6 +294,14 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 ),
               ),
             ],
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(l10n.diskThumbnails),
+            subtitle: Text(l10n.diskThumbnailsHint),
+            value: _cacheThumbnailsOnDisk,
+            onChanged: (enabled) =>
+                setState(() => _cacheThumbnailsOnDisk = enabled),
           ),
           const SizedBox(height: 20),
           Text(l10n.proxy, style: Theme.of(context).textTheme.titleLarge),

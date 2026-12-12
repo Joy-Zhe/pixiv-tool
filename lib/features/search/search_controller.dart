@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart';
 import '../../domain/contracts.dart';
 import '../../domain/models.dart';
 import '../../infrastructure/network/pixiv_http_client.dart';
+import '../../infrastructure/network/request_cancellation.dart';
+import '../../infrastructure/pixiv/pixiv_api_client.dart';
 
 class SearchControllerState {
   const SearchControllerState({
@@ -50,11 +52,9 @@ class PixivSearchController extends ChangeNotifier {
     : _apiProvider = apiProvider;
 
   static const maxPagesPerScan = 5;
-  static const maxDetailCacheEntries = 500;
   static const maxDetailConcurrency = 2;
 
   final PixivApi Function() _apiProvider;
-  final _detailCache = <String, IllustDetail>{};
   final _seenPids = <String>{};
   final _rawItems = <String, SearchItem>{};
   final _resultItems = <String, SearchItem>{};
@@ -64,6 +64,7 @@ class PixivSearchController extends ChangeNotifier {
 
   SearchControllerState _state = const SearchControllerState();
   int _generation = 0;
+  RequestCancellation _cancellation = RequestCancellation();
   SearchQuery? _query;
   SearchFilter _filter = const SearchFilter();
   bool _hasMore = false;
@@ -79,16 +80,21 @@ class PixivSearchController extends ChangeNotifier {
       .where((item) => _state.selectedPids.contains(item.pid))
       .toList(growable: false);
 
+  int _newGeneration() {
+    _cancellation.cancel();
+    _cancellation = RequestCancellation();
+    return ++_generation;
+  }
+
   void reset() {
     if (_disposed) return;
-    ++_generation;
+    _newGeneration();
     _query = null;
     _filter = const SearchFilter();
     _seenPids.clear();
     _rawItems.clear();
     _resultItems.clear();
     _detailFailures.clear();
-    _detailCache.clear();
     _hasMore = false;
     _nextPage = 1;
     _state = const SearchControllerState();
@@ -109,14 +115,13 @@ class PixivSearchController extends ChangeNotifier {
       _publish(error: 'Popularity thresholds must be non-negative integers');
       return;
     }
-    final generation = ++_generation;
+    final generation = _newGeneration();
     _query = query.copyWith(keyword: keyword, page: 1);
     _filter = filter;
     _seenPids.clear();
     _rawItems.clear();
     _resultItems.clear();
     _detailFailures.clear();
-    _detailCache.clear();
     _hasMore = true;
     _nextPage = 1;
     _state = SearchControllerState(
@@ -132,7 +137,7 @@ class PixivSearchController extends ChangeNotifier {
 
   Future<void> loadMore() async {
     if (_state.isBusy || _query == null || !_hasMore || _disposed) return;
-    final generation = ++_generation;
+    final generation = _newGeneration();
     _publish(isBusy: true, clearError: true, wasStopped: false);
     await _scan(generation);
   }
@@ -144,9 +149,9 @@ class PixivSearchController extends ChangeNotifier {
         .whereType<SearchItem>()
         .toList(growable: false);
     if (items.isEmpty) return;
-    final generation = ++_generation;
+    final generation = _newGeneration();
     _publish(isBusy: true, clearError: true, wasStopped: false);
-    final batch = await _resolveItems(items, generation, forceDetails: true);
+    final batch = await _resolveItems(items, generation);
     if (!_isCurrent(generation) || batch == null) return;
     for (final item in items) {
       final pid = item.pid;
@@ -170,7 +175,7 @@ class PixivSearchController extends ChangeNotifier {
 
   void stop() {
     if (!_state.isBusy || _disposed) return;
-    ++_generation;
+    _newGeneration();
     _publish(isBusy: false, wasStopped: true);
   }
 
@@ -191,7 +196,7 @@ class PixivSearchController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
-    ++_generation;
+    _cancellation.cancel();
     super.dispose();
   }
 
@@ -205,7 +210,7 @@ class PixivSearchController extends ChangeNotifier {
       final query = _query!.copyWith(page: page);
       late final PageResult<SearchItem> response;
       try {
-        response = await _apiProvider().search(query);
+        response = await _apiProvider().fetchSearch(query, _cancellation);
       } on Object catch (error) {
         if (_isCurrent(generation)) {
           _publish(isBusy: false, error: _errorText(error));
@@ -301,21 +306,12 @@ class PixivSearchController extends ChangeNotifier {
 
   Future<_ResolvedBatch?> _resolveItems(
     List<SearchItem> items,
-    int generation, {
-    bool forceDetails = false,
-  }) async {
+    int generation,
+  ) async {
     final resolved = <String, SearchItem>{};
     final pending = <SearchItem>[];
     for (final item in items) {
-      final cached = forceDetails ? null : _takeCached(item.pid);
-      if (cached != null) {
-        final merged = _merge(item, cached);
-        if (_requiredCountsKnown(merged)) {
-          resolved[item.pid] = merged;
-          continue;
-        }
-      }
-      if (_requiredCountsKnown(item) && !forceDetails) {
+      if (_canDecide(item)) {
         resolved[item.pid] = item;
       } else {
         pending.add(item);
@@ -331,11 +327,13 @@ class PixivSearchController extends ChangeNotifier {
         await _acquireDetailPermit();
         try {
           if (!_isCurrent(generation) || authExpired) return;
-          final detail = await _apiProvider().getIllust(item.pid);
+          final detail = await _apiProvider().fetchIllust(
+            item.pid,
+            _cancellation,
+          );
           if (!_isCurrent(generation)) return;
           final merged = _merge(item, detail);
-          _cacheDetail(detail);
-          if (_requiredCountsKnown(merged)) {
+          if (_canDecide(merged)) {
             resolved[item.pid] = merged;
           } else {
             failures[item.pid] = 'Popularity count is unavailable';
@@ -371,7 +369,7 @@ class PixivSearchController extends ChangeNotifier {
     authorName: detail.authorName.isEmpty ? null : detail.authorName,
     pageCount: detail.pageCount > 0 ? detail.pageCount : null,
     type: detail.type,
-    thumbnailUrl: detail.thumbnailUrl.isEmpty ? null : detail.thumbnailUrl,
+    thumbnailUrl: item.thumbnailUrl.isEmpty ? detail.thumbnailUrl : null,
     likeCount: detail.likeCount ?? item.likeCount,
     bookmarkCount: detail.bookmarkCount ?? item.bookmarkCount,
   );
@@ -394,32 +392,15 @@ class PixivSearchController extends ChangeNotifier {
     }
   }
 
-  bool _requiredCountsKnown(SearchItem item) {
-    if (_filter.minLikeCount != null &&
-        _filter.minLikeCount! > 0 &&
-        item.likeCount == null) {
-      return false;
-    }
-    if (_filter.minBookmarkCount != null &&
-        _filter.minBookmarkCount! > 0 &&
-        item.bookmarkCount == null) {
-      return false;
-    }
-    return true;
-  }
-
-  IllustDetail? _takeCached(String pid) {
-    final detail = _detailCache.remove(pid);
-    if (detail != null) _detailCache[pid] = detail;
-    return detail;
-  }
-
-  void _cacheDetail(IllustDetail detail) {
-    _detailCache.remove(detail.pid);
-    _detailCache[detail.pid] = detail;
-    while (_detailCache.length > maxDetailCacheEntries) {
-      _detailCache.remove(_detailCache.keys.first);
-    }
+  bool _canDecide(SearchItem item) {
+    final minLikes = _filter.minLikeCount ?? 0;
+    final minBookmarks = _filter.minBookmarkCount ?? 0;
+    // Failing one condition is enough to exclude the work.
+    if ((item.likeCount ?? minLikes) < minLikes ||
+        (item.bookmarkCount ?? minBookmarks) < minBookmarks)
+      return true;
+    return (minLikes == 0 || item.likeCount != null) &&
+        (minBookmarks == 0 || item.bookmarkCount != null);
   }
 
   bool _isCurrent(int generation) => !_disposed && generation == _generation;

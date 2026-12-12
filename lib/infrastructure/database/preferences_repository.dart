@@ -26,6 +26,7 @@ class DriftPreferencesRepository implements PreferencesRepository {
         pidRoot: json['pidRoot'] as String? ?? defaults.pidRoot,
         rankingRoot: json['rankingRoot'] as String? ?? defaults.rankingRoot,
         bookmarkRoot: json['bookmarkRoot'] as String? ?? defaults.bookmarkRoot,
+        cacheThumbnailsOnDisk: json['cacheThumbnailsOnDisk'] == true,
         concurrentDownloads:
             (json['concurrentDownloads'] as num?)?.toInt().clamp(1, 8) ?? 4,
         localeCode: json['localeCode'] as String? ?? '',
@@ -52,6 +53,7 @@ class DriftPreferencesRepository implements PreferencesRepository {
       'rankingRoot': preferences.rankingRoot,
       'bookmarkRoot': preferences.bookmarkRoot,
       'concurrentDownloads': preferences.concurrentDownloads,
+      'cacheThumbnailsOnDisk': preferences.cacheThumbnailsOnDisk,
       'localeCode': preferences.localeCode,
       'themeMode': preferences.themeMode,
       'proxyMode': preferences.proxy.mode.name,

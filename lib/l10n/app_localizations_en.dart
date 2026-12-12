@@ -115,6 +115,27 @@ class AppLocalizationsEn extends AppLocalizations {
   String get preview => 'Preview';
 
   @override
+  String get viewLargeImage => 'View large image';
+
+  @override
+  String get imageLoadFailed => 'Could not load the image';
+
+  @override
+  String get imageZoomIn => 'Zoom in';
+
+  @override
+  String get imageZoomOut => 'Zoom out';
+
+  @override
+  String get imageFit => 'Fit to window';
+
+  @override
+  String get originalImage => 'Original';
+
+  @override
+  String get imageTooLarge => 'Images over 64 MiB cannot be previewed';
+
+  @override
   String get download => 'Download';
 
   @override
@@ -176,6 +197,13 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get retry => 'Retry';
+
+  @override
+  String get retrySession => 'Retry saved sign-in';
+
+  @override
+  String get restoreUnavailable =>
+      'Unable to verify the saved session. Check your connection and try again.';
 
   @override
   String get pause => 'Pause';
@@ -314,6 +342,13 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get clearBookmarkCache => 'Clear bookmark cache';
+
+  @override
+  String get diskThumbnails => 'Cache thumbnails on disk';
+
+  @override
+  String get diskThumbnailsHint =>
+      'Stores up to 96 MiB of unencrypted previews in the temporary folder for this session. Signing out or turning this off clears the cache.';
 
   @override
   String get proxyHost => 'Host';

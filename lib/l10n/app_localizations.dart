@@ -290,6 +290,48 @@ abstract class AppLocalizations {
   /// **'Preview'**
   String get preview;
 
+  /// No description provided for @viewLargeImage.
+  ///
+  /// In en, this message translates to:
+  /// **'View large image'**
+  String get viewLargeImage;
+
+  /// No description provided for @imageLoadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not load the image'**
+  String get imageLoadFailed;
+
+  /// No description provided for @imageZoomIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Zoom in'**
+  String get imageZoomIn;
+
+  /// No description provided for @imageZoomOut.
+  ///
+  /// In en, this message translates to:
+  /// **'Zoom out'**
+  String get imageZoomOut;
+
+  /// No description provided for @imageFit.
+  ///
+  /// In en, this message translates to:
+  /// **'Fit to window'**
+  String get imageFit;
+
+  /// No description provided for @originalImage.
+  ///
+  /// In en, this message translates to:
+  /// **'Original'**
+  String get originalImage;
+
+  /// No description provided for @imageTooLarge.
+  ///
+  /// In en, this message translates to:
+  /// **'Images over 64 MiB cannot be previewed'**
+  String get imageTooLarge;
+
   /// No description provided for @download.
   ///
   /// In en, this message translates to:
@@ -415,6 +457,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Retry'**
   String get retry;
+
+  /// No description provided for @retrySession.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry saved sign-in'**
+  String get retrySession;
+
+  /// No description provided for @restoreUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to verify the saved session. Check your connection and try again.'**
+  String get restoreUnavailable;
 
   /// No description provided for @pause.
   ///
@@ -679,6 +733,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Clear bookmark cache'**
   String get clearBookmarkCache;
+
+  /// No description provided for @diskThumbnails.
+  ///
+  /// In en, this message translates to:
+  /// **'Cache thumbnails on disk'**
+  String get diskThumbnails;
+
+  /// No description provided for @diskThumbnailsHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Stores up to 96 MiB of unencrypted previews in the temporary folder for this session. Signing out or turning this off clears the cache.'**
+  String get diskThumbnailsHint;
 
   /// No description provided for @proxyHost.
   ///

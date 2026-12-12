@@ -9,11 +9,39 @@ import '../../domain/models.dart';
 import '../../l10n/app_localizations.dart';
 import '../common/common_widgets.dart';
 
-class DownloadsPage extends ConsumerWidget {
+class DownloadsPage extends ConsumerStatefulWidget {
   const DownloadsPage({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<DownloadsPage> createState() => _DownloadsPageState();
+}
+
+class _DownloadsPageState extends ConsumerState<DownloadsPage> {
+  static const _pageSize = 100;
+  int _page = 1;
+  late Stream<DownloadQueueSnapshot> _stream;
+
+  @override
+  void initState() {
+    super.initState();
+    _stream = ref
+        .read(appServicesProvider)
+        .downloads
+        .watch(page: _page, pageSize: _pageSize);
+  }
+
+  void _showPage(int page) {
+    setState(() {
+      _page = page;
+      _stream = ref
+          .read(appServicesProvider)
+          .downloads
+          .watch(page: page, pageSize: _pageSize);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final queue = ref.watch(appServicesProvider).downloads;
     final l10n = AppLocalizations.of(context);
     return FeaturePage(
@@ -32,8 +60,13 @@ class DownloadsPage extends ConsumerWidget {
         const SizedBox(width: 12),
       ],
       child: StreamBuilder<DownloadQueueSnapshot>(
-        stream: queue.watch(),
+        key: ValueKey(_page),
+        stream: _stream,
         builder: (context, snapshot) {
+          if (snapshot.hasError)
+            return Center(
+              child: Text(l10n.operationFailed(snapshot.error.toString())),
+            );
           final value = snapshot.data;
           if (value == null)
             return const Center(child: CircularProgressIndicator());
@@ -46,7 +79,7 @@ class DownloadsPage extends ConsumerWidget {
                   spacing: 16,
                   children: [
                     Text('${_bytes(value.bytesPerSecond)}/s'),
-                    Text(l10n.tasksCount(value.jobs.length)),
+                    Text(l10n.tasksCount(value.totalJobs)),
                     Text(
                       l10n.completedCount(
                         _count(value, DownloadStatus.completed),
@@ -62,6 +95,29 @@ class DownloadsPage extends ConsumerWidget {
                 ),
               ),
               const SizedBox(height: 12),
+              if (value.totalJobs > _pageSize)
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    IconButton(
+                      tooltip: l10n.previousPage,
+                      onPressed: value.page > 1
+                          ? () => _showPage(value.page - 1)
+                          : null,
+                      icon: const Icon(Icons.chevron_left),
+                    ),
+                    Text(
+                      '${value.page} / ${(value.totalJobs / _pageSize).ceil()}',
+                    ),
+                    IconButton(
+                      tooltip: l10n.nextPage,
+                      onPressed: value.page * _pageSize < value.totalJobs
+                          ? () => _showPage(value.page + 1)
+                          : null,
+                      icon: const Icon(Icons.chevron_right),
+                    ),
+                  ],
+                ),
               Expanded(
                 child: ListView.separated(
                   itemCount: value.jobs.length,
@@ -85,7 +141,7 @@ class DownloadsPage extends ConsumerWidget {
   }
 
   static int _count(DownloadQueueSnapshot value, DownloadStatus status) =>
-      value.jobs.where((job) => job.status == status).length;
+      value.totals[status] ?? 0;
 }
 
 class _DownloadTile extends ConsumerWidget {
@@ -180,6 +236,7 @@ class _DownloadTile extends ConsumerWidget {
         trailing: Wrap(
           children: [
             if (job.status == DownloadStatus.downloading ||
+                job.status == DownloadStatus.resolving ||
                 job.status == DownloadStatus.pending)
               IconButton(
                 tooltip: l10n.pause,
@@ -193,6 +250,7 @@ class _DownloadTile extends ConsumerWidget {
                 icon: const Icon(Icons.play_arrow),
               ),
             if (job.status == DownloadStatus.downloading ||
+                job.status == DownloadStatus.resolving ||
                 job.status == DownloadStatus.pending)
               IconButton(
                 tooltip: l10n.cancel,

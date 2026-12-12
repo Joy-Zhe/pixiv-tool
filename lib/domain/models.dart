@@ -55,10 +55,15 @@ class AccountSession {
 }
 
 class IllustPage {
-  const IllustPage({required this.index, required this.originalUrl});
+  const IllustPage({
+    required this.index,
+    required this.originalUrl,
+    this.regularUrl = '',
+  });
 
   final int index;
   final String originalUrl;
+  final String regularUrl;
 }
 
 class IllustDetail {
@@ -372,10 +377,16 @@ class DownloadQueueSnapshot {
   const DownloadQueueSnapshot({
     required this.jobs,
     required this.bytesPerSecond,
+    this.totals = const {},
+    this.page = 1,
   });
 
   final List<DownloadJobView> jobs;
   final int bytesPerSecond;
+  final Map<DownloadStatus, int> totals;
+  final int page;
+
+  int get totalJobs => totals.values.fold(0, (sum, n) => sum + n);
 }
 
 class ProxyConfig {
@@ -398,6 +409,7 @@ class AppPreferences {
     required this.rankingRoot,
     required this.bookmarkRoot,
     this.concurrentDownloads = 4,
+    this.cacheThumbnailsOnDisk = false,
     this.localeCode = '',
     this.themeMode = 'system',
     this.proxy = const ProxyConfig(),
@@ -407,6 +419,7 @@ class AppPreferences {
   final String rankingRoot;
   final String bookmarkRoot;
   final int concurrentDownloads;
+  final bool cacheThumbnailsOnDisk;
   final String localeCode;
   final String themeMode;
   final ProxyConfig proxy;

@@ -43,6 +43,29 @@ void main() {
     },
   );
 
+  test('skips already excluded works and keeps the list thumbnail', () async {
+    final api = _SearchApi(
+      pages: [
+        _page([
+          _item('a').copyWith(likeCount: 9),
+          _item('b').copyWith(bookmarkCount: 4),
+          _item('c').copyWith(thumbnailUrl: 'small'),
+        ]),
+      ],
+      details: {'c': _detail('c', likes: 10, bookmarks: 5)},
+    );
+    final controller = PixivSearchController(apiProvider: () => api);
+    addTearDown(controller.dispose);
+
+    await controller.search(
+      const SearchQuery(keyword: 'blue'),
+      const SearchFilter(minLikeCount: 10, minBookmarkCount: 5),
+    );
+    expect(api.detailCalls, ['c']);
+    expect(controller.state.items.single.thumbnailUrl, 'small');
+    expect(controller.state.failedDetails, 0);
+  });
+
   test(
     'scans at most five raw pages, then continues from the next page',
     () async {
@@ -194,7 +217,7 @@ IllustDetail _detail(
   authorName: 'artist',
   pageCount: 1,
   type: IllustType.illust,
-  thumbnailUrl: '',
+  thumbnailUrl: 'regular',
   likeCount: likes,
   bookmarkCount: bookmarks,
 );

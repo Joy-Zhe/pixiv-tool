@@ -19,8 +19,10 @@ class PixivSessionImpl implements PixivSession {
   final CredentialStore _credentials;
   WebLoginCookieProvider? _webLogin;
   AccountSession? _current;
+  bool _canRetryRestore = false;
 
   AccountSession? get current => _current;
+  bool get canRetryRestore => _canRetryRestore;
 
   set webLoginProvider(WebLoginCookieProvider provider) => _webLogin = provider;
 
@@ -35,20 +37,18 @@ class PixivSessionImpl implements PixivSession {
 
   @override
   Future<AccountSession> loginWithCookie(String rawCookie) async {
-    final previous = _http.cookie;
-    _http.cookie = rawCookie;
+    final cookie = rawCookie.trim();
+    if (cookie.isEmpty) throw const FormatException('Empty Pixiv cookie');
+    // Do not expose an unverified cookie to concurrent downloads or searches.
+    final candidate = _http.forSession(cookie);
     try {
-      final profile = await PixivApiClient(_http).getCurrentAccount();
-      final session = AccountSession(
-        profile: profile,
-        cookie: rawCookie.trim(),
-      );
-      await _credentials.writeCookie(session.cookie);
-      _current = session;
-      return session;
-    } on Object {
-      _http.cookie = previous;
-      rethrow;
+      final profile = await PixivApiClient(candidate).getCurrentAccount();
+      await _credentials.writeCookie(cookie);
+      _http.cookie = cookie;
+      _canRetryRestore = false;
+      return _current = AccountSession(profile: profile, cookie: cookie);
+    } finally {
+      candidate.close();
     }
   }
 
@@ -56,18 +56,28 @@ class PixivSessionImpl implements PixivSession {
   Future<AccountSession?> restore() async {
     if (_current != null) return _current;
     final cookie = await _credentials.readCookie();
-    if (cookie == null || cookie.isEmpty) return null;
+    _canRetryRestore = false;
+    if (cookie == null || cookie.trim().isEmpty) return null;
+    _http.cookie = cookie;
     try {
-      return await loginWithCookie(cookie);
+      final profile = await PixivApiClient(_http).getCurrentAccount();
+      return _current = AccountSession(profile: profile, cookie: cookie);
+    } on PixivHttpException catch (error) {
+      if (error.statusCode == 401) {
+        await _credentials.clearSession();
+      } else {
+        _canRetryRestore = true;
+      }
     } on Object {
-      await _credentials.clearSession();
-      _http.cookie = '';
-      return null;
+      _canRetryRestore = true;
     }
+    _http.cookie = '';
+    return null;
   }
 
   @override
   Future<void> logout() async {
+    _canRetryRestore = false;
     _current = null;
     _http.cookie = '';
     await _credentials.clearSession();

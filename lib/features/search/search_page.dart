@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/providers.dart';
 import '../../domain/models.dart';
 import '../../l10n/app_localizations.dart';
+import '../common/artwork_viewer.dart';
 import '../common/common_widgets.dart';
 import 'search_controller.dart';
 
@@ -70,6 +71,12 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     final parsed = int.tryParse(value);
     if (parsed == null || parsed < 0) return -1;
     return parsed == 0 ? null : parsed;
+  }
+
+  void _criteriaChanged() {
+    // Never offer pagination or downloads under different visible criteria.
+    if (_controller.state.hasQuery) _controller.reset();
+    if (_queueError != null) setState(() => _queueError = null);
   }
 
   Future<void> _search() async {
@@ -175,7 +182,13 @@ class _SearchPageState extends ConsumerState<SearchPage> {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  PixivImage(url: item.thumbnailUrl, client: services.http),
+                  ArtworkThumbnail(
+                    services: services,
+                    pid: item.pid,
+                    title: item.title,
+                    authorName: item.authorName,
+                    url: item.thumbnailUrl,
+                  ),
                   Positioned(
                     top: 6,
                     right: 6,
@@ -253,6 +266,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                           labelText: l10n.searchKeyword,
                           hintText: l10n.searchKeywordHint,
                         ),
+                        onChanged: (_) => _criteriaChanged(),
                         onSubmitted: (_) => _search(),
                       ),
                     ),
@@ -276,8 +290,9 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                         onChanged: state.isBusy
                             ? null
                             : (value) {
-                                if (value != null)
-                                  setState(() => _mode = value);
+                                if (value == null || value == _mode) return;
+                                setState(() => _mode = value);
+                                _criteriaChanged();
                               },
                       ),
                     ),
@@ -285,6 +300,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                       width: 150,
                       child: TextField(
                         controller: _minLikes,
+                        onChanged: (_) => _criteriaChanged(),
                         keyboardType: TextInputType.number,
                         decoration: InputDecoration(labelText: l10n.minLikes),
                       ),
@@ -293,6 +309,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                       width: 150,
                       child: TextField(
                         controller: _minBookmarks,
+                        onChanged: (_) => _criteriaChanged(),
                         keyboardType: TextInputType.number,
                         decoration: InputDecoration(
                           labelText: l10n.minBookmarks,
@@ -304,14 +321,20 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                       label: Text(l10n.includeAiWorks),
                       onSelected: state.isBusy
                           ? null
-                          : (value) => setState(() => _includeAi = value),
+                          : (value) {
+                              setState(() => _includeAi = value);
+                              _criteriaChanged();
+                            },
                     ),
                     FilterChip(
                       selected: _includeR18,
                       label: Text(l10n.includeR18Works),
                       onSelected: state.isBusy
                           ? null
-                          : (value) => setState(() => _includeR18 = value),
+                          : (value) {
+                              setState(() => _includeR18 = value);
+                              _criteriaChanged();
+                            },
                     ),
                     FilledButton.icon(
                       onPressed: state.isBusy ? null : _search,

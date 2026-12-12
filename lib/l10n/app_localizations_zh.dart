@@ -114,6 +114,27 @@ class AppLocalizationsZh extends AppLocalizations {
   String get preview => '预览';
 
   @override
+  String get viewLargeImage => '查看大图';
+
+  @override
+  String get imageLoadFailed => '大图加载失败';
+
+  @override
+  String get imageZoomIn => '放大';
+
+  @override
+  String get imageZoomOut => '缩小';
+
+  @override
+  String get imageFit => '适应窗口';
+
+  @override
+  String get originalImage => '原图';
+
+  @override
+  String get imageTooLarge => '图片超过 64 MiB，无法预览';
+
+  @override
   String get download => '下载';
 
   @override
@@ -175,6 +196,12 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get retry => '重试';
+
+  @override
+  String get retrySession => '重试已保存的登录';
+
+  @override
+  String get restoreUnavailable => '暂时无法验证已保存的登录，请检查网络后重试。';
 
   @override
   String get pause => '暂停';
@@ -313,6 +340,13 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get clearBookmarkCache => '清除收藏缓存';
+
+  @override
+  String get diskThumbnails => '在磁盘上缓存缩略图';
+
+  @override
+  String get diskThumbnailsHint =>
+      '本次登录期间最多在临时目录保存 96 MiB 未加密预览图。退出登录或关闭此选项后清理。';
 
   @override
   String get proxyHost => '主机';

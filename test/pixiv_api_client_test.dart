@@ -1,30 +1,35 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pixiv_tool/domain/models.dart';
 import 'package:pixiv_tool/infrastructure/network/pixiv_http_client.dart';
+import 'package:pixiv_tool/infrastructure/network/request_cancellation.dart';
 import 'package:pixiv_tool/infrastructure/pixiv/pixiv_api_client.dart';
 
 void main() {
   late HttpServer server;
+  late PixivHttpClient http;
   late PixivApiClient api;
+  late String baseUrl;
   final requests = <Uri>[];
 
   setUp(() async {
     requests.clear();
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    final http = PixivHttpClient(
+    http = PixivHttpClient(
       proxy: const ProxyConfig(mode: ProxyMode.direct),
       cookie: 'PHPSESSID=ok',
     );
-    api = PixivApiClient(
-      http,
-      baseUrl: 'http://${server.address.host}:${server.port}',
-    );
+    baseUrl = 'http://${server.address.host}:${server.port}';
+    api = PixivApiClient(http, baseUrl: baseUrl);
   });
 
-  tearDown(() => server.close(force: true));
+  tearDown(() async {
+    http.close();
+    await server.close(force: true);
+  });
 
   test('loads current account from authenticated session', () async {
     _serveOne(server, requests, {
@@ -38,6 +43,64 @@ void main() {
     final profile = await api.getCurrentAccount();
     expect(profile.id, '42');
     expect(profile.name, 'tester');
+  });
+
+  test(
+    'missing account fields do not turn into an authentication failure',
+    () async {
+      _serveOne(server, requests, {'error': false, 'body': {}});
+      await expectLater(api.getCurrentAccount(), throwsFormatException);
+    },
+  );
+
+  test('shares detail requests without cancelling other readers and isolates sessions', () async {
+    final pending = Completer<HttpRequest>();
+    final cookies = <String?>[];
+    Future<void> sendDetail(HttpRequest request) async {
+      request.response.write(
+        jsonEncode({
+          'body': {'likeCount': 3, 'bookmarkCount': 5},
+        }),
+      );
+      await request.response.close();
+    }
+
+    server.listen((request) {
+      cookies.add(request.headers.value(HttpHeaders.cookieHeader));
+      if (!pending.isCompleted) {
+        pending.complete(request);
+      } else {
+        unawaited(sendDetail(request));
+      }
+    });
+
+    final token = RequestCancellation();
+    final first = api.getIllust('100', cancellation: token);
+    final second = api.getIllust('100');
+    final request = await pending.future;
+    token.cancel();
+    await expectLater(first, throwsA(isA<RequestCancelled>()));
+    await sendDetail(request);
+    expect((await second).likeCount, 3);
+    expect((await api.getIllust('100')).bookmarkCount, 5);
+    expect(cookies, ['PHPSESSID=ok']);
+
+    http.cookie = 'PHPSESSID=other';
+    await api.getIllust('100');
+    http.cookie = '';
+    http.cookie = 'PHPSESSID=other';
+    await api.getIllust('100');
+    expect(cookies, ['PHPSESSID=ok', 'PHPSESSID=other', 'PHPSESSID=other']);
+  });
+
+  test('expired details are fetched again', () async {
+    api = PixivApiClient(http, baseUrl: baseUrl, detailCacheTtl: Duration.zero);
+    _serveOne(server, requests, {
+      'body': {'likeCount': 3, 'bookmarkCount': 5},
+    });
+    await api.getIllust('100');
+    await api.getIllust('100');
+    expect(requests, hasLength(2));
   });
 
   test('parses public bookmarks and pagination', () async {
@@ -234,6 +297,8 @@ void main() {
     final detail = await api.getIllust('9002');
     expect(detail.likeCount, 0);
     expect(detail.bookmarkCount, isNull);
+    await api.getIllust('9002');
+    expect(requests, hasLength(2));
   });
 
   test('rejects a malformed search response', () async {

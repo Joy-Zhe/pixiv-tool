@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -26,10 +27,18 @@ class PixivToolApp extends ConsumerStatefulWidget {
 
 class _PixivToolAppState extends ConsumerState<PixivToolApp> {
   late final GoRouter _router;
+  late final AppLifecycleListener _lifecycle;
 
   @override
   void initState() {
     super.initState();
+    final services = ref.read(appServicesProvider);
+    _lifecycle = AppLifecycleListener(
+      onExitRequested: () async {
+        await services.http.clearThumbnails();
+        return AppExitResponse.exit;
+      },
+    );
     _router = GoRouter(
       navigatorKey: rootNavigatorKey,
       initialLocation: '/pid',
@@ -54,6 +63,13 @@ class _PixivToolAppState extends ConsumerState<PixivToolApp> {
         ),
       ],
     );
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    _router.dispose();
+    super.dispose();
   }
 
   @override
